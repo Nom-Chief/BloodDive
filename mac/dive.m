@@ -28,7 +28,9 @@ void dv_post(NSDictionary *event) {
 void dv_forget_answer(void) { drop(@[@"line", @"sent"]); }
 
 void dv_typed(NSString *words) {
-    if ([words stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) dv_post(@{@"kind": @"said", @"words": words, @"typed": @YES});
+    if (![words stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) return;
+    dv_begin();
+    dv_post(@{@"kind": @"said", @"words": words, @"typed": @YES});
 }
 
 void dv_end(void) {
@@ -43,9 +45,9 @@ void dv_end(void) {
 void dv_begin(void) {
     if (is_on || is_once) return;
     is_on = YES;
+    dv_ears_open();
     dv_panel_open();
     dv_panel_show(@"listening", @"");
-    dv_ears_open();
 }
 
 // MARK: The app

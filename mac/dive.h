@@ -24,6 +24,7 @@ NSString *dv_setting(NSString *name);
 
 void dv_ears_open(void);
 void dv_ears_close(void);
+BOOL dv_ears_are_open(void);
 
 // mouth.m
 

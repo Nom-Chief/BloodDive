@@ -20,7 +20,6 @@ static const CGFloat WIDTH = 560;
     NSView *back;
     NSStackView *rows, *choices;
     NSTextField *status, *caption, *entry;
-    NSString *state;
 }
 
 + (instancetype)shared {
@@ -119,10 +118,11 @@ static const CGFloat WIDTH = 560;
 }
 
 - (void)show:(NSString *)name words:(NSString *)words {
-    state = name;
+    // Nobody should think they are heard when they are not.
+    if ([name isEqual:@"listening"] && !dv_is_once() && !dv_ears_are_open()) name = @"deaf";
     NSDictionary *titles = @{
         @"listening": dv_is_once() ? @"○ Done" : @"● Listening", @"thinking": @"◐ Thinking…", @"working": @"▶ Working — talk to change course",
-        @"speaking": @"● Speaking", @"off": @"○ Off — ⌃⌥Space to start", @"deaf": @"○ Not listening",
+        @"speaking": @"● Speaking", @"off": @"○ Off — ⌃⌥Space to start", @"deaf": @"○ Can’t hear you — type to me",
     };
     status.stringValue = titles[name] ?: name;
     choices.hidden = YES;
@@ -135,7 +135,6 @@ static const CGFloat WIDTH = 560;
 - (void)hearing:(NSString *)words { status.stringValue = [@"● " stringByAppendingString:words]; }
 
 - (void)question:(NSString *)words {
-    state = @"question";
     status.stringValue = @"⚠ Say “allow” or “no”";
     caption.stringValue = words;
     caption.hidden = choices.hidden = NO;

@@ -57,6 +57,8 @@ static const NSTimeInterval PAUSE = 0.8;
     }];
 }
 
+- (BOOL)isOpen { return is_open; }
+
 - (void)close {
     is_open = NO;
     [self silenceMicrophone];
@@ -153,3 +155,4 @@ static const NSTimeInterval PAUSE = 0.8;
 
 void dv_ears_open(void) { [DVEars.shared open]; }
 void dv_ears_close(void) { [DVEars.shared close]; }
+BOOL dv_ears_are_open(void) { return [DVEars.shared isOpen]; }
