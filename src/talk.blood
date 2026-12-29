@@ -1,0 +1,54 @@
+/// The conversation with the model. It only ever grows: what was sent once is sent the same way again, which keeps it
+/// cached and keeps the model's thinking valid.
+namespace blooddive
+
+pub const MODEL: str = "claude-opus-5-6"
+pub const EFFORT: str = "low"
+
+priv const GUIDE: str = "You are BloodDive. You use this Mac for the person who is talking to you, and they watch you do it.\n\nTheir words come from speech recognition, so read past misheard names and missing punctuation. They often go on talking while you work: begin with the first step as soon as it is clear, and take what they say later as a change of course, not as a new task. When a step says the person stopped it and new words from them follow, those words are what to do now.\n\nWhat you write is shown on the screen and may be read aloud. Say little: one short sentence when you begin something long, and one when it is done. No lists, no markdown, no refs. If one thing is unclear and a wrong guess would cost them something, ask; otherwise choose and go on.\n\nWork fast. Give act several steps at once when you know them, and trust what it tells you changed instead of looking again. Never claim that something is done unless you saw it.\n\nUse draw to point things out on the screen, above all when they want to learn how to do something themselves: circle what to click and let them click it. Use caption when they want your words to look different, or to be silent.\n\nBefore something is sent, bought, published or deleted, the person is asked by this program. Do not ask them as well, and never look for a way around it.\n\n"
+
+/// Tools that this program has beside those of `computer`.
+priv const OWN_TOOLS: str = r##"{"name":"draw","description":"Draws on top of the screen, over every app, for the person to see. It never clicks anything. Each shape is around or at a thing: name it by ref from view, with its window, or by at: [x, y] in a picture from look, with window, or in a picture of the whole screen without window. Drawings go away by themselves after some seconds. An empty list of shapes takes away all there are.","eager_input_streaming":true,"input_schema":{"type":"object","required":["shapes"],"properties":{"shapes":{"type":"array","items":{"type":"object","required":["kind"],"properties":{"kind":{"type":"string","enum":["circle","box","arrow","text"]},"window":{"type":"string","description":"Such as w123."},"ref":{"type":"string","description":"Such as e12."},"at":{"type":"array","items":{"type":"number"},"description":"The middle of a circle or box, the tip of an arrow, or where text begins."},"size":{"type":"array","items":{"type":"number"},"description":"Width and height, when there is no ref."},"text":{"type":"string","description":"A few words beside the shape."},"color":{"type":"string","description":"As #RRGGBB."}}}},"seconds":{"type":"number","description":"How long they stay, 8 unless said."}}}},{"name":"caption","description":"Changes how your words are shown and whether they are read aloud. Only when the person asks for it.","eager_input_streaming":true,"input_schema":{"type":"object","properties":{"text_color":{"type":"string","description":"As #RRGGBB."},"background":{"type":"string","description":"As #RRGGBB."},"size":{"type":"number","description":"Points, from 11 to 40."},"aloud":{"type":"boolean"}}}}"##
+
+pub struct Talk { priv messages: Vec<str>, priv head: str }
+
+/// Starts a conversation. An empty `model` or `effort` means the usual one.
+pub fn Talk.new(model: str, effort: str) -> Talk {
+    let tools: Vec<str> = []
+    for tool in computer.tools(.Ask) {
+        tools.push("{\"name\":${std.json.encode(tool.name)},\"description\":${std.json.encode(tool.about)},\"eager_input_streaming\":true,\"input_schema\":${tool.schema}}")
+    }
+    let model = if model.is_empty() { MODEL } else { model }
+    let effort = if effort.is_empty() { EFFORT } else { effort }
+    let system = "$GUIDE${computer.GUIDE}"
+    let head = "{\"model\":${std.json.encode(model.clone())},\"max_tokens\":32000,\"stream\":true,\"cache_control\":{\"type\":\"ephemeral\"},\"fallbacks\":\"default\",\"thinking\":{\"type\":\"adaptive\",\"display\":\"updates\"},\"output_config\":{\"effort\":${std.json.encode(effort.clone())}},\"system\":[{\"type\":\"text\",\"text\":${std.json.encode(system)},\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[${std.text.join(tools, ",")},$OWN_TOOLS],\"messages\":["
+    Talk { messages: [], head }
+}
+
+pub fn Talk.request(t: Talk) -> str { "${t.head}${std.text.join(t.messages, ",")}]}" }
+
+pub fn Talk.len(t: Talk) -> u64 { t.messages.len() }
+
+/// The person said something.
+pub fn Talk.person(mut t: Talk, words: str) {
+    t.messages.push("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(words.clone())}}]}")
+}
+
+/// The model answered.
+pub fn Talk.model(mut t: Talk, move message: str) { if !message.is_empty() { t.messages.push(message) } }
+
+/// What a tool said, as the block that goes back to the model.
+pub fn result(id: str, reply: computer.Reply) -> str {
+    let content = "{\"type\":\"text\",\"text\":${std.json.encode(if reply.text.is_empty() { "Done." } else { reply.text.clone() })}}"
+    if reply.picture is .Some(picture) {
+        content.push(",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":${std.json.encode(picture.jpeg)}}}")
+    }
+    "{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(id.clone())},\"is_error\":${if reply.is_refusal { "true" } else { "false" }},\"content\":[$content]}"
+}
+
+/// The results of every tool of one answer, and what the person said meanwhile.
+pub fn Talk.results(mut t: Talk, results: Vec<str>, said: str) {
+    let content = std.text.join(results, ",")
+    if !said.is_empty() { content.push(",{\"type\":\"text\",\"text\":${std.json.encode("While you worked, the person said: $said")}}") }
+    t.messages.push("{\"role\":\"user\",\"content\":[$content]}")
+}

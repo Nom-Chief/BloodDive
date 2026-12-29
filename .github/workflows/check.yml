@@ -1,0 +1,32 @@
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          version=0.0.26
+          archive=blood-$version-macos-arm64.tar.gz
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          rm "$archive" SHA256SUMS.txt
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - run: sh build.sh
+      - run: python3 e2e/check.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodDive
+          path: dist

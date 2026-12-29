@@ -1,0 +1,75 @@
+/// What the person's words mean before a model hears them: to stop, to start over, or nothing but the Mac's own voice.
+namespace blooddive
+
+/// The words of a sentence in small letters, without what stands between them.
+priv fn words_of(text: str) -> Vec<str> {
+    let plain = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(std.text.lower(text.replace("’", "'"))) {
+        let is_word = byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte == '\'' || byte >= 128
+        plain.push_byte(if is_word { byte } else { ' ' })
+    }
+    [word.clone() for word in std.text.split_whitespace(std.text.from_utf8_lossy(plain.view_of())) if !word.is_empty()]
+}
+
+/// The same, without the politeness around an order.
+priv fn order_of(text: str) -> str {
+    let polite: Vec<str> = ["please", "okay", "ok", "hey", "no", "now", "just", "it", "that", "everything"]
+    let all = words_of(text)
+    let kept = [word.clone() for word in all if !polite.contains(word)]
+    std.text.join(if kept.is_empty() { all } else { kept }, " ")
+}
+
+/// Whether the person wants everything to stop, and nothing else.
+pub fn is_stop(text: str) -> bool {
+    match order_of(text) { "stop" | "stop stop" | "cancel" | "halt" | "abort" | "never mind" | "nevermind" | "wait stop" | "stop there" => true, _ => false }
+}
+
+/// Whether the person wants to begin again with nothing remembered.
+pub fn is_fresh_start(text: str) -> bool {
+    match std.text.join(words_of(text), " ") { "start over" | "new session" | "forget all that" | "clear the conversation" => true, _ => false }
+}
+
+@derive(Copy, std.Eq, Show)
+pub enum Answer { Allow, Refuse, Unclear }
+
+/// What someone answers to whether a thing may be done. Only the word on the screen allows it, so that a yes said to
+/// somebody else in the room does not.
+pub fn answer_in(text: str) -> Answer {
+    match std.text.join(words_of(text), " ") {
+        "allow" | "allow it" | "allow that" | "yes allow" | "yes allow it" => .Allow,
+        "no" | "nope" | "don't" | "don't allow" | "no don't" | "do not" => .Refuse,
+        _ => if is_stop(text) { .Refuse } else { .Unclear },
+    }
+}
+
+/// Whether what the microphone heard is what the Mac itself was saying. Most of its words come in the same order there.
+pub fn is_echo(heard: str, spoken: str) -> bool {
+    let said = words_of(spoken)
+    let words = words_of(heard)
+    if said.is_empty() || words.is_empty() || is_stop(heard) { return false }
+    let at: u64 = 0
+    let found: u64 = 0
+    for word in words {
+        for n in at..said.len() {
+            if said[n] == word {
+                found += 1
+                at = n + 1
+                break
+            }
+        }
+    }
+    found * 10 >= words.len() * 7
+}
+
+/// Takes the sentences that are complete off the front of what a model has said so far, to say them before it is done.
+pub fn take_sentences(mut text: str) -> str {
+    let end: u64 = 0
+    let bytes = std.bytes.of_str(text)
+    for n in 0..bytes.len() {
+        let is_end = bytes[n] == '\n' || (bytes[n] == '.' || bytes[n] == '!' || bytes[n] == '?') && n + 1 < bytes.len() && (bytes[n + 1] == ' ' || bytes[n + 1] == '\n')
+        if is_end { end = n + 1 }
+    }
+    let done = text[0..end].clone()
+    text = text[end..text.len()].clone()
+    done
+}

@@ -1,0 +1,23 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "computer"
+      url: "https://github.com/robzilla1738/blood-computer-use.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "235c3af9a2e2d3779826f78eca81b601e44259f5"
+      hash: "blake3:f066627faae58f909d4f774dcc49ca42ed04913cb6d87e7a41b11301cdcb4e90"
+      deps: ["fuzzy"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "fuzzy"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:4f04dc54936f5cfa4cd8318efa6575c253a55073b35cd846c8ceb3b8e7cbd1d2"
+      path: "pkg/fuzzy"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+namespace blooddive
+
+priv fn read(lines: [str]) -> Reading {
+    let reading = Reading.new()
+    for line in lines { let _ = reading.take(line) }
+    reading
+}
+
+test "an answer goes back just as it came" {
+    let reading = read([
+        "event: message_start",
+        r#"data: {"type":"message_start","message":{"id":"m"}}"#,
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+        r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc="}}"#,
+        r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+        r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Say \"hi\""}}"#,
+        r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"t1","name":"open","input":{}}}"#,
+        r#"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"app\":"}}"#,
+        r#"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":" \"Notes\"}"}}"#,
+        r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        r#"data: {"type":"message_stop"}"#,
+    ])
+    assert reading.is_whole
+    assert reading.stop == "tool_use"
+    assert reading.message() == r#"{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"abc="},{"type":"text","text":"Say \"hi\""},{"type":"tool_use","id":"t1","name":"open","input":{"app":"Notes"}}]}"#
+    let uses = reading.uses()
+    assert uses.len() == 1
+    assert uses[0].tool == "open"
+}
+
+test "a tool given broken JSON is known to be broken" {
+    let reading = read([
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"act","input":{}}}"#,
+        r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"steps\": ["}}"#,
+    ])
+    let uses = reading.uses()
+    assert uses[0].given is .None
+    assert uses[0].raw == "{\"steps\": ["
+}
+
+test "what a model that gave up had begun is not used or sent back" {
+    let reading = read([
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":"old"}}"#,
+        r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"open","input":{}}}"#,
+        r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}}"#,
+        r#"data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":"Hello"}}"#,
+    ])
+    assert reading.uses().is_empty()
+    assert reading.message() == r#"{"role":"assistant","content":[{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}},{"type":"text","text":"Hello"}]}"#
+}

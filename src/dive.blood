@@ -1,0 +1,195 @@
+/// The loop: hear, think, do, and give way whenever the person speaks.
+namespace blooddive
+
+/// How many answers one request may take before the person is asked to go on.
+priv const LONGEST: u64 = 80
+priv const FOREVER: f64 = 86400.0
+
+pub struct Dive { priv session: computer.Session, priv talk: Talk, priv model: str, priv effort: str }
+
+pub fn Dive.new(model: str, effort: str) -> Dive {
+    Dive { session: computer.Session.new("BloodDive", .Ask), talk: Talk.new(model, effort), model: model.clone(), effort: effort.clone() }
+}
+
+/// How one answer of the model ended.
+priv enum Heard {
+    Whole(Reading)
+    /// The person said something else meanwhile.
+    Changed(str)
+    Stopped
+    Failed(str)
+}
+
+/// Listens until the program is quit.
+pub fn Dive.run(mut d: Dive) needs { Body, computer.Mac, computer.Person } {
+    Body.show("listening", "")
+    while true {
+        let .Some(event) = Body.next(FOREVER) else { continue }
+        d.heed(event)
+    }
+}
+
+/// Does what one event asks for.
+pub fn Dive.heed(mut d: Dive, event: Event) needs { Body, computer.Mac, computer.Person } {
+    if event.kind == "end" {
+        Body.hush()
+        d.session.rest()
+        return
+    }
+    if event.kind == "hearing" && !is_echo(event.words, event.spoken) { Body.hush() }
+    if !event.is_from_person() { return }
+    Body.hush()
+    if is_stop(event.words) {
+        Body.show("listening", "Stopped.")
+        return
+    }
+    if is_fresh_start(event.words) {
+        d.talk = Talk.new(d.model, d.effort)
+        Body.show("listening", "Fresh start.")
+        return
+    }
+    d.request(event.words)
+}
+
+/// Works on what the person asked for until it is done or they stop it.
+pub fn Dive.request(mut d: Dive, words: str) needs { Body, computer.Mac, computer.Person } {
+    // Asking for something new is leave to go on after a stop.
+    let _ = try computer.go_on()
+    d.talk.person(words)
+    for _ in 0..LONGEST {
+        Body.show("thinking", "")
+        Body.send(d.talk.request())
+        match move d.listen() {
+            .Stopped => {
+                d.stopped()
+                return
+            }
+            .Changed(more) => d.talk.person(more),
+            .Failed(why) => {
+                d.finish(why)
+                return
+            }
+            .Whole(reading) => if !d.act_on(reading) { return }
+        }
+    }
+    d.finish("That is taking many steps. Say “go on” if I should continue.")
+}
+
+priv fn Dive.stopped(mut d: Dive) needs { Body, computer.Mac } {
+    Body.hush()
+    d.session.rest()
+    Body.show("listening", "Stopped.")
+}
+
+priv fn Dive.finish(mut d: Dive, words: str) needs { Body, computer.Mac } {
+    d.session.rest()
+    Body.show("listening", words)
+    if !words.is_empty() { Body.say(words) }
+}
+
+/// Follows an answer as it comes, saying its sentences as they are complete.
+priv fn Dive.listen(mut d: Dive) -> Heard needs { Body } {
+    let reading = Reading.new()
+    let shown = ""
+    let unsaid = ""
+    loop {
+        let .Some(event) = Body.next(FOREVER) else { continue }
+        match event.kind {
+            "line" => match reading.take(event.words) {
+                .Said(more) => {
+                    shown.push(more)
+                    unsaid.push(more)
+                    Body.show("speaking", shown)
+                    let ready = take_sentences(mut unsaid)
+                    if !ready.trim().is_empty() { Body.say(ready) }
+                }
+                .Progress(note) => Body.show("thinking", note),
+                .Nothing => {}
+            }
+            "sent" => {
+                if event.status != 200 { return .Failed(trouble(event.status, event.words)) }
+                if !reading.problem.is_empty() { return .Failed("Claude had a problem: ${reading.problem}") }
+                if !reading.is_whole { return .Failed("The connection to Claude broke off. Say “go on” to try again.") }
+                if !unsaid.trim().is_empty() { Body.say(unsaid) }
+                return .Whole(reading)
+            }
+            "hearing" => if !is_echo(event.words, event.spoken) { Body.hush() }
+            "end" => {
+                Body.cancel()
+                return .Stopped
+            }
+            _ => if event.is_from_person() {
+                Body.cancel()
+                Body.hush()
+                return if is_stop(event.words) { .Stopped } else { .Changed(event.words.clone()) }
+            }
+        }
+    }
+}
+
+/// What to tell the person about a request that failed.
+priv fn trouble(status: u64, words: str) -> str {
+    match status {
+        0 => "I can't reach Claude. $words",
+        401 => "That API key was not accepted. Ask me again and I will ask you for another.",
+        429 => "Claude's rate limit is reached. Try again in a moment.",
+        500 | 502 | 503 | 504 | 529 => "Claude is busy right now. Say “go on” to try again.",
+        _ => "Claude refused the request ($status): $words",
+    }
+}
+
+/// Does what an answer asks for. False when there is nothing more to do.
+priv fn Dive.act_on(mut d: Dive, reading: Reading) -> bool needs { Body, computer.Mac, computer.Person } {
+    if reading.stop == "refusal" {
+        d.finish("I can't help with that. Say “start over” to begin something else.")
+        return false
+    }
+    if reading.stop == "model_context_window_exceeded" {
+        d.finish("This conversation has grown too long. Say “start over” and tell me what is left to do.")
+        return false
+    }
+    let uses = reading.uses()
+    d.talk.model(reading.message())
+    if uses.is_empty() {
+        d.session.rest()
+        Body.show("listening", "")
+        return false
+    }
+    let results: Vec<str> = []
+    for use_ in uses {
+        let reply = if reading.stop != "tool_use" { refusal("Your answer was cut off, so this was not done. Do it in smaller parts.") }
+            else if computer.Mac.is_stopped() { refusal("Not done: the person stopped this before it began.") }
+            else if use_.given is .Some(given) { d.use_tool(use_.tool, given) }
+            else { refusal("Not done: what was given is not valid JSON: ${use_.raw}") }
+        results.push(result(use_.id, reply))
+    }
+    // What was said meanwhile goes along with the results.
+    let said: Vec<str> = []
+    let is_over = false
+    for _ in 0..Body.unread().len() {
+        let .Some(event) = Body.next(0.0) else { break }
+        if event.kind == "end" { is_over = true }
+        if event.is_from_person() { if is_stop(event.words) { is_over = true } else { said.push(event.words.clone()) } }
+    }
+    d.talk.results(results, std.text.join(said, " "))
+    if is_over || said.is_empty() && computer.Mac.is_stopped() {
+        d.stopped()
+        return false
+    }
+    if !said.is_empty() { let _ = try computer.go_on() }
+    true
+}
+
+priv fn refusal(move text: str) -> computer.Reply { computer.Reply { text, is_refusal: true } }
+
+priv fn Dive.use_tool(mut d: Dive, tool: str, given: std.json.Value) -> computer.Reply needs { Body, computer.Mac, computer.Person } {
+    Body.show("working", "")
+    match tool {
+        "draw" => try { drawn(given)? } catch { computer.Refusal { message } => refusal(message.clone()) },
+        "caption" => {
+            Body.style(given.encode())
+            computer.Reply { text: "Changed." }
+        }
+        _ => d.session.call(tool, given),
+    }
+}

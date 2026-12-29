@@ -1,0 +1,132 @@
+/// The ears, mouth, panel and wire of the program: what macOS does for it under `mac/`.
+namespace blooddive
+
+pub extern service DiveSys {
+    fn start(has_voice: bool) = "dive_start"
+    /// Waits for something to happen, and says how long the JSON about it is. 0 when nothing did in time.
+    fn next(seconds: f64) -> u64 = "dive_next"
+    /// The same for what the person said and nobody has taken yet, which stays there.
+    fn unread() -> u64 = "dive_unread"
+    fn take(mut answer: [u8]) = "dive_take"
+    fn put_back(words: [u8]) = "dive_put_back"
+    fn send(body: [u8]) = "dive_send"
+    fn cancel() = "dive_cancel"
+    fn say(words: [u8]) = "dive_say"
+    fn hush() = "dive_hush"
+    fn show(state: [u8], words: [u8]) = "dive_show"
+    fn question(words: [u8]) = "dive_question"
+    fn draw(shapes: [u8]) = "dive_draw"
+    fn style(style: [u8]) = "dive_style"
+    fn setting(name: [u8]) -> u64 = "dive_setting"
+}
+
+/// Something that happened. `words` is what the person said, a line of the answer, or what went wrong.
+@derive(std.Json)
+pub struct Event {
+    /// `said`, `hearing` (not finished yet), `end` (Escape twice, the button or the shortcut), `line` or `sent`.
+    pub kind: str
+    @std.Json(default: true) pub words: str
+    /// What the Mac was saying aloud when it heard this.
+    @std.Json(default: true) pub spoken: str
+    /// The person typed or clicked it, so it cannot be an echo.
+    @std.Json(default: true) pub typed: bool
+    /// The HTTP status of a request that ended, or 0 when it never got there.
+    @std.Json(default: true) pub status: u64
+}
+
+pub service Body {
+    /// What happens next, or `.None` when nothing does for some seconds.
+    fn next(seconds: f64) -> Option<Event>
+    /// What the person did that nobody has taken yet. It stays.
+    fn unread() -> Vec<Event>
+    fn put_back(words: str)
+    /// Sends a request to the model. Its answer comes as `line` events, and `sent` at the end.
+    fn send(body: str)
+    fn cancel()
+    fn say(words: str)
+    fn hush()
+    fn show(state: str, words: str)
+    fn question(words: str)
+    fn draw(shapes: str)
+    fn style(style: str)
+    fn setting(name: str) -> str
+}
+
+pub layer Body.Live: Body needs { DiveSys } {
+    fn next(seconds: f64) -> Option<Event> {
+        let length = DiveSys.next(seconds)
+        if length == 0 { return .None }
+        try std.json.decode<Event>(taken(length))
+    }
+    fn unread() -> Vec<Event> {
+        let length = DiveSys.unread()
+        if length == 0 { return [] }
+        try { std.json.decode<Vec<Event>>(taken(length))? } catch { std.json.Bad { .. } => [] }
+    }
+    fn put_back(words: str) { DiveSys.put_back(std.bytes.of_str(words)) }
+    fn send(body: str) { DiveSys.send(std.bytes.of_str(body)) }
+    fn cancel() { DiveSys.cancel() }
+    fn say(words: str) { DiveSys.say(std.bytes.of_str(words)) }
+    fn hush() { DiveSys.hush() }
+    fn show(state: str, words: str) { DiveSys.show(std.bytes.of_str(state), std.bytes.of_str(words)) }
+    fn question(words: str) { DiveSys.question(std.bytes.of_str(words)) }
+    fn draw(shapes: str) { DiveSys.draw(std.bytes.of_str(shapes)) }
+    fn style(style: str) { DiveSys.style(std.bytes.of_str(style)) }
+    fn setting(name: str) -> str { taken(DiveSys.setting(std.bytes.of_str(name))) }
+}
+
+priv fn taken(length: u64) -> str needs { DiveSys } {
+    provide { std.mem.Arena } {
+        let answer: [u8] = std.slice.new<u8>(length, 0u8)
+        DiveSys.take(mut answer)
+        std.text.from_utf8_lossy(answer)
+    }
+}
+
+/// Whether the person said this, and not the Mac.
+pub fn Event.is_from_person(e: Event) -> bool { e.kind == "said" && !e.words.trim().is_empty() && (e.typed || !is_echo(e.words, e.spoken)) }
+
+/// Whether something the person did should stop the hands at once: any new words, or ending the session.
+pub fn interrupts(events: [Event]) -> bool {
+    for event in events { if event.kind == "end" || event.is_from_person() { return true } }
+    false
+}
+
+/// The Mac, with hands that stop between two steps as soon as the person says something new.
+pub layer Heedful: computer.Mac needs { computer.MacSys, Body } {
+    fn ask(request: str) -> str { provide { computer.Mac.Live } { computer.Mac.ask(request) } }
+    fn is_stopped() -> bool { computer.MacSys.is_stopped() || interrupts(Body.unread()) }
+}
+
+/// How long someone has to answer a question.
+priv const PATIENCE: f64 = 60.0
+
+/// Asks in the panel, and takes a spoken, typed or clicked answer.
+pub layer ByVoice: computer.Person needs { Body } {
+    fn agrees(_title: str, words: str) -> computer.Consent fails { computer.Refusal } { agreed(words) }
+}
+
+priv fn agreed(words: str) -> computer.Consent needs { Body } {
+    Body.hush()
+    Body.question(words)
+    // What is asked about comes from apps, and is only shown: read aloud, the microphone could take it for an answer.
+    Body.say("I need your okay for this one.")
+    let consent = loop {
+        let .Some(event) = Body.next(PATIENCE) else { break computer.Consent.Nothing }
+        if event.kind == "end" {
+            Body.put_back("stop")
+            break computer.Consent.No
+        }
+        if event.kind != "said" { continue }
+        let answer = answer_in(event.words)
+        // Nothing the Mac says itself can allow anything.
+        if answer == .Allow && (event.typed || !words_of(event.spoken).contains("allow")) { break computer.Consent.Yes }
+        if answer == .Refuse { break computer.Consent.No }
+        if answer == .Unclear && event.is_from_person() {
+            Body.put_back(event.words)
+            break computer.Consent.No
+        }
+    }
+    Body.show("working", "")
+    consent
+}

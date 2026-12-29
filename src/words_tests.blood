@@ -1,0 +1,29 @@
+namespace blooddive
+
+test "stop is stop, however politely, and not a word in a sentence" {
+    for words in ["Stop.", "stop, please", "Okay, stop!", "Never mind", "no, cancel that"] { assert is_stop(words) }
+    for words in ["stop the music", "cancel my meeting at three", "", "don't stop"] { assert !is_stop(words) }
+}
+
+test "only the word on the screen allows something" {
+    for words in ["Allow", "allow it.", "Yes, allow"] { assert answer_in(words) == .Allow }
+    for words in ["No", "don’t allow", "stop"] { assert answer_in(words) == .Refuse }
+    for words in ["yes", "sure", "we allow dogs here", "send it to Bob instead"] { assert answer_in(words) == .Unclear }
+}
+
+test "the Mac's own voice is an echo, and what the person says over it is not" {
+    let spoken = "I opened Notes and wrote the list for you."
+    assert is_echo("opened notes and wrote a list", spoken)
+    assert !is_echo("make the title bigger", spoken)
+    assert !is_echo("opened notes", "")
+    assert !is_echo("stop", "Say stop at any time.")
+}
+
+test "whole sentences are taken and the rest is kept" {
+    let text = "Opening Notes. It has 3.5 pages"
+    assert take_sentences(mut text) == "Opening Notes."
+    assert text == " It has 3.5 pages"
+    assert take_sentences(mut text) == ""
+    let accents = "Voilà ! Très bien. É"
+    assert take_sentences(mut accents) == "Voilà ! Très bien."
+}

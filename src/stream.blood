@@ -1,0 +1,126 @@
+/// A model's answer, put together from the events it arrives in.
+namespace blooddive
+
+/// One block of an answer. `start` is as it came, for kinds this program knows nothing about.
+priv struct Block { kind: str, start: std.json.Value, text: str = "", signature: str = "", input: str = "" }
+
+/// A tool the model wants used. `given` is `.None` when its JSON came out broken, and `raw` is what came.
+pub struct Use { pub id: str, pub tool: str, pub given: Option<std.json.Value>, pub raw: str }
+
+pub struct Reading {
+    priv blocks: Vec<Block>
+    pub stop: str
+    /// What went wrong on the way, if anything did.
+    pub problem: str
+    pub is_whole: bool
+}
+
+pub fn Reading.new() -> Reading { Reading { blocks: [], stop: "", problem: "", is_whole: false } }
+
+/// Something of an event that the person can see or hear at once.
+pub enum News { Nothing, Said(str), Progress(str) }
+
+priv fn text_at(value: std.json.Value, name: str) -> str {
+    if value.get_view(name) is .Some(found) && found.as_str() is .Some(text) { text } else { "" }
+}
+
+/// Takes in a line of the stream.
+pub fn Reading.take(mut r: Reading, line: str) -> News {
+    if !line.starts_with("data:") { return .Nothing }
+    let event = std.json.Value.parse(line[5..line.len()].trim()) ?? std.json.Value.Null
+    match text_at(event, "type") {
+        "content_block_start" => {
+            if event.get_view("content_block") is .Some(start) {
+                r.blocks.push(Block { kind: text_at(start, "type"), start: start.to_owned(), text: "${text_at(start, "text")}${text_at(start, "thinking")}" })
+            }
+            .Nothing
+        }
+        "content_block_delta" => {
+            let .Some(delta) = event.get_view("delta") else { return .Nothing }
+            if r.blocks.is_empty() { return .Nothing }
+            let last = r.blocks.len() - 1
+            match text_at(delta, "type") {
+                "text_delta" => {
+                    let more = text_at(delta, "text")
+                    r.blocks[last].text.push(more)
+                    .Said(more)
+                }
+                "thinking_delta" => {
+                    let more = text_at(delta, "thinking")
+                    r.blocks[last].text.push(more)
+                    if more.is_empty() { .Nothing } else { .Progress(r.blocks[last].text.clone()) }
+                }
+                "signature_delta" => {
+                    r.blocks[last].signature.push(text_at(delta, "signature"))
+                    .Nothing
+                }
+                "input_json_delta" => {
+                    r.blocks[last].input.push(text_at(delta, "partial_json"))
+                    .Nothing
+                }
+                _ => .Nothing,
+            }
+        }
+        "message_delta" => {
+            if event.get_view("delta") is .Some(delta) { r.stop = text_at(delta, "stop_reason") }
+            .Nothing
+        }
+        "message_stop" => {
+            r.is_whole = true
+            .Nothing
+        }
+        "error" => {
+            if event.get_view("error") is .Some(error) { r.problem = text_at(error, "message") }
+            .Nothing
+        }
+        _ => .Nothing,
+    }
+}
+
+/// Where the part begins that is by the model which finished the answer. When another took over midway, what the first
+/// was thinking and wanted to use is not sent back.
+priv fn Reading.last_switch(r: Reading) -> u64 {
+    let at: u64 = 0
+    for n in 0..r.blocks.len() { if r.blocks[n].kind == "fallback" { at = n } }
+    at
+}
+
+/// The tools to use, in order.
+pub fn Reading.uses(r: Reading) -> Vec<Use> {
+    let from = r.last_switch()
+    let uses: Vec<Use> = []
+    for n in from..r.blocks.len() {
+        let block = r.blocks[n]
+        if block.kind != "tool_use" { continue }
+        let raw = if block.input.trim().is_empty() { "{}" } else { block.input.clone() }
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(raw)
+        let given: Option<std.json.Value> = if parsed is .Some(value) && value.is_object() { .Some(value.clone()) } else { .None }
+        uses.push(Use { id: text_at(block.start, "id"), tool: text_at(block.start, "name"), given, raw })
+    }
+    uses
+}
+
+/// The answer as the message that goes back to the model next time, exactly as it came. Empty when it said nothing.
+pub fn Reading.message(r: Reading) -> str {
+    let from = r.last_switch()
+    let parts: Vec<str> = []
+    for n in 0..r.blocks.len() {
+        let block = r.blocks[n]
+        let is_before = n < from
+        match block.kind {
+            "text" => if !block.text.is_empty() { parts.push("{\"type\":\"text\",\"text\":${std.json.encode(block.text)}}") }
+            "thinking" => if !is_before {
+                let signature = if block.signature.is_empty() { text_at(block.start, "signature") } else { block.signature.clone() }
+                parts.push("{\"type\":\"thinking\",\"thinking\":${std.json.encode(block.text)},\"signature\":${std.json.encode(signature)}}")
+            }
+            "tool_use" => if !is_before {
+                let parsed: Option<std.json.Value> = try std.json.Value.parse(block.input)
+                let input = if parsed is .Some(value) && value.is_object() { value.encode() } else { "{}" }
+                parts.push("{\"type\":\"tool_use\",\"id\":${std.json.encode(text_at(block.start, "id"))},\"name\":${std.json.encode(text_at(block.start, "name"))},\"input\":$input}")
+            }
+            _ => if !is_before { parts.push(block.start.encode()) }
+        }
+    }
+    if parts.is_empty() { return "" }
+    "{\"role\":\"assistant\",\"content\":[${std.text.join(parts, ",")}]}"
+}

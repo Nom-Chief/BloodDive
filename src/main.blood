@@ -1,0 +1,36 @@
+/// The app. `--say "words"` does one thing without a microphone, and ends.
+namespace blooddive
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, computer.MacSys, DiveSys, Body.Live, Heedful, ByVoice } {
+        let args = std.os.args()
+        let is_once = args.len() == 2 && args[0] == "--say"
+        if !args.is_empty() && !is_once {
+            std.sys.Stdio.eprintln("Usage: BloodDive [--say \"what to do\"]")
+            return 2
+        }
+        DiveSys.start(!is_once)
+        let dive = Dive.new(Body.setting("model"), Body.setting("effort"))
+        if is_once {
+            dive.request(args[1])
+            return 0
+        }
+        be_allowed()
+        dive.run()
+        0
+    }
+}
+
+/// Has macOS ask for what is missing, one page of System Settings at a time.
+priv fn be_allowed() needs { Body, computer.Mac } {
+    try {
+        let now = computer.allowed()?
+        if !now.act {
+            computer.ask_to_be_allowed(.Act)?
+            Body.say("Turn BloodDive on under Accessibility, so that I can use your apps.")
+        } else if !now.see {
+            computer.ask_to_be_allowed(.See)?
+            Body.say("Turn BloodDive on under Screen Recording, so that I can see your apps, then open me again.")
+        }
+    } catch { computer.Refusal { message } => Body.show("listening", message) }
+}

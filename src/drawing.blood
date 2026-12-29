@@ -1,0 +1,77 @@
+/// Finds where on the screen a model wants something drawn.
+namespace blooddive
+
+/// A shape as the panel draws it: its middle and size in points, from the top left of the main screen.
+@derive(std.Json)
+pub struct Shape { pub kind: str, pub x: f64, pub y: f64, pub width: f64, pub height: f64, pub text: str, pub color: str }
+
+@derive(std.Json)
+pub struct Drawing { pub shapes: Vec<Shape>, pub seconds: f64 }
+
+priv fn wrong(move message: str) -> computer.Refusal { computer.Refusal { message } }
+
+priv fn pair_at(value: std.json.Value, name: str) -> Option<(f64, f64)> {
+    let .Some(list) = value.get_view(name) else { return .None }
+    if list.len() != 2 { return .None }
+    if list.at_view(0) is .Some(first) && list.at_view(1) is .Some(second) && first.as_f64() is .Some(x) && second.as_f64() is .Some(y) { .Some((x, y)) } else { .None }
+}
+
+/// The number in a name such as `w12` or `e12`.
+priv fn number_in(name: str, letter: str) -> Option<u64> {
+    let name = name.trim()
+    if !name.starts_with(letter) { return .None }
+    try std.num.parse_u64(name[1..name.len()])
+}
+
+priv fn window_of(name: str) -> computer.WindowInfo needs { computer.Mac } fails { computer.Refusal } {
+    let id = number_in(name, "w") ?? fail wrong("Name the window by its number, such as w12.")
+    for window in computer.all_windows()? { if window.id.to_u64() == id { return window.clone() } }
+    fail wrong("There is no window $name any more.")
+}
+
+priv fn placed(given: std.json.Value) -> Shape needs { computer.Mac } fails { computer.Refusal } {
+    let shape = Shape { kind: text_at(given, "kind"), x: 0.0, y: 0.0, width: 60.0, height: 60.0, text: text_at(given, "text"), color: text_at(given, "color") }
+    if pair_at(given, "size") is .Some((width, height)) {
+        shape.width = width
+        shape.height = height
+    }
+    let name = text_at(given, "window")
+    let left = 0.0
+    let top = 0.0
+    let ref = text_at(given, "ref")
+    if !name.is_empty() && name != "screen" {
+        let window = window_of(name)?
+        left = window.place[0]
+        top = window.place[1]
+        if number_in(ref, "e") is .Some(id) {
+            let view = computer.answered<computer.View>(.View { window: window.id, within: .None, whole: false })?
+            for control in view.controls {
+                if control.id == id && control.place is .Some(place) && place.len() == 4 {
+                    shape.width = place[2]
+                    shape.height = place[3]
+                    shape.x = left + place[0] + place[2] / 2.0
+                    shape.y = top + place[1] + place[3] / 2.0
+                    return shape
+                }
+            }
+            fail wrong("$ref is not in view in $name.")
+        }
+    } else if !ref.is_empty() { fail wrong("Say which window $ref is in.") }
+    let (x, y) = pair_at(given, "at") ?? fail wrong("Say where: a ref with its window, or at with two numbers.")
+    shape.x = left + x
+    shape.y = top + y
+    shape
+}
+
+/// Draws what a model gave, or takes away what is drawn.
+pub fn drawn(given: std.json.Value) -> computer.Reply needs { Body, computer.Mac } fails { computer.Refusal } {
+    let .Some(list) = given.get_view("shapes") else { fail wrong("Give the shapes to draw.") }
+    if !list.is_array() { fail wrong("Give the shapes to draw as a list.") }
+    let shapes: Vec<Shape> = []
+    for n in 0..list.len() { if list.at_view(n) is .Some(one) { shapes.push(placed(one)?) } }
+    let seconds = 8.0
+    if given.get_view("seconds") is .Some(value) && value.as_f64() is .Some(number) { seconds = std.num.clamp(number, 1.0, 120.0) }
+    let is_empty = shapes.is_empty()
+    Body.draw(std.json.encode(Drawing { shapes, seconds }))
+    computer.Reply { text: if is_empty { "The drawings are gone." } else { "It is on the screen." } }
+}

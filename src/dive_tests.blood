@@ -1,0 +1,177 @@
+/// The loop, with a person, a model and a Mac that are only pretended.
+namespace blooddive
+
+priv struct World { events: Vec<Event>, answers: Vec<Vec<str>>, log: Vec<str>, during: Option<str> }
+
+/// What a test sees of the world.
+priv service Look {
+    fn log() -> Vec<str>
+}
+
+priv fn person(words: str) -> Event { Event { kind: "said", words: words.clone(), spoken: "", typed: false, status: 0 } }
+priv fn ended() -> Event { Event { kind: "end", words: "", spoken: "", typed: false, status: 0 } }
+
+priv fn world_of(events: Vec<Event>, answers: Vec<Vec<str>>, during: Option<str>) -> std.sync.Shared<std.sync.Mutex<World>> {
+    std.sync.Shared.new_mutex(World { events: events.clone(), answers: answers.clone(), log: [], during: during.clone() })
+}
+
+/// `answers` are what the model says to one request after another. `during` is said while the first tool is at work.
+priv layer Pretend(events: Vec<Event>, answers: Vec<Vec<str>>, during: Option<str>): Body, computer.Mac, Look {
+    let world: std.sync.Shared<std.sync.Mutex<World>> = world_of(events, answers, during)
+    fn next(_seconds: f64) -> Option<Event> { world.with_mutex { mut w => try w.events.remove(0) } }
+    fn unread() -> Vec<Event> { world.with_mutex { mut w => [event.clone() for event in w.events if event.kind == "said" || event.kind == "end"] } }
+    fn put_back(words: str) { world.with_mutex { mut w => { let _ = try w.events.insert(0, person(words)) } } }
+    fn send(body: str) {
+        world.with_mutex { mut w => {
+            w.log.push("send $body")
+            if !w.answers.is_empty() {
+                for line in w.answers.remove(0) ?? [] { w.events.push(Event { kind: "line", words: line.clone(), spoken: "", typed: false, status: 0 }) }
+                w.events.push(Event { kind: "sent", words: "", spoken: "", typed: false, status: 200 })
+            }
+        } }
+    }
+    fn cancel() { world.with_mutex { mut w => { w.log.push("cancel"); w.events.retain { event => event.kind != "line" && event.kind != "sent" } } } }
+    fn say(words: str) { world.with_mutex { mut w => w.log.push("say $words") } }
+    fn hush() {}
+    fn show(state: str, words: str) { world.with_mutex { mut w => w.log.push("show $state $words") } }
+    fn question(words: str) { world.with_mutex { mut w => w.log.push("ask $words") } }
+    fn draw(shapes: str) { world.with_mutex { mut w => w.log.push("draw $shapes") } }
+    fn style(_style: str) {}
+    fn setting(_name: str) -> str { "" }
+    fn is_stopped() -> bool { world.with_mutex { mut w => interrupts([event.clone() for event in w.events if event.kind == "said" || event.kind == "end"]) } }
+    fn log() -> Vec<str> { world.with_mutex { mut w => w.log.clone() } }
+    fn ask(request: str) -> str {
+        world.with_mutex { mut w => {
+            w.log.push("mac $request")
+            if request.contains("\"windows\"") && w.during is .Some(words) {
+                w.events.push(person(words))
+                w.during = .None
+            }
+            mac_says(request)
+        } }
+    }
+}
+
+priv fn mac_says(request: str) -> str {
+    let ask = std.json.Value.parse(request) ?? std.json.Value.Null
+    let value = match text_at(ask, "do") {
+        "allowed" => r#"{"act":true,"see":true,"host":"Test"}"#,
+        "windows" => r#"[{"id":7,"app":"Notes","title":"List","place":[100,200,400,300],"state":"shown"}]"#,
+        "view" => r#"{"app":"Notes","title":"List","place":[100,200,400,300],"part":false,"controls":[{"id":3,"depth":0,"role":"Button","name":"Share","can":["press"],"place":[10,20,60,40]}]}"#,
+        "pause" => "0",
+        _ => "null",
+    }
+    "{\"value\":$value}"
+}
+
+/// The lines of an answer that says something and then uses tools, each a name and what it is given.
+priv fn answer(text: str, tools: [(str, str)]) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !text.is_empty() {
+        lines.push(r#"data: {"type":"content_block_start","content_block":{"type":"text","text":""}}"#)
+        lines.push("data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":${std.json.encode(text.clone())}}}")
+    }
+    let count: u64 = 0
+    for (name, given) in tools {
+        count += 1
+        lines.push("data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"t$count\",\"name\":\"$name\",\"input\":{}}}")
+        lines.push("data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":${std.json.encode(given.clone())}}}")
+    }
+    let stop = if count > 0 { "tool_use" } else { "end_turn" }
+    lines.push("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$stop\"}}")
+    lines.push(r#"data: {"type":"message_stop"}"#)
+    lines
+}
+
+/// What was logged that begins so.
+priv fn logged(start: str) -> Vec<str> needs { Look } { [line.clone() for line in Look.log() if line.starts_with(start)] }
+
+priv fn is_json(text: str) -> bool { (try std.json.Value.parse(text)) is .Ok(_) }
+
+test "a tool is used, its result goes back, and the end is said" {
+    provide { Pretend([], [answer("Looking.", [("windows", "{}")]), answer("Notes is open.", [])], .None), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("what is open")
+        let sent = logged("send ")
+        assert sent.len() == 2
+        for request in sent { assert is_json(request[5..request.len()]) }
+        assert sent[0].contains("\"model\":\"claude-opus-5-6\"")
+        assert sent[1].contains("\"tool_use_id\":\"t1\",\"is_error\":false")
+        assert sent[1].contains("Notes: “List”")
+        // The second request begins with all of the first but its end.
+        assert sent[1].starts_with(sent[0][0..sent[0].len() - 2])
+        assert logged("say ") == ["say Looking.", "say Notes is open."]
+    }
+}
+
+test "new words while the model thinks call that off and are sent along" {
+    provide { Pretend([person("in blue")], [answer("Red it is.", []), answer("Blue it is.", [])], .None), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("write a title")
+        assert logged("cancel").len() == 1
+        assert logged("send ")[1].contains("in blue")
+        assert logged("say ") == ["say Blue it is."]
+    }
+}
+
+test "stop while the model thinks sends nothing more" {
+    provide { Pretend([person("stop")], [answer("", [("windows", "{}")])], .None), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("tidy my desktop")
+        assert logged("send ").len() == 1
+        assert logged("mac ").len() <= 2
+        assert logged("show listening Stopped.").len() == 1
+    }
+}
+
+test "new words during a tool keep the next one from starting, and reach the model with the results" {
+    provide { Pretend([], [answer("", [("windows", "{}"), ("windows", "{}")]), answer("Fine.", [])], .Some("use Mail instead")), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("open my notes")
+        let sent = logged("send ")
+        assert sent.len() == 2
+        assert sent[1].contains("the person stopped this before it began")
+        assert sent[1].contains("While you worked, the person said: use Mail instead")
+        assert is_json(sent[1][5..sent[1].len()])
+    }
+}
+
+test "stop during a tool ends the work but leaves a whole conversation" {
+    provide { Pretend([], [answer("", [("windows", "{}")]), answer("Going on.", [])], .Some("stop")), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("open my notes")
+        assert logged("send ").len() == 1
+        dive.request("go on")
+        let sent = logged("send ")
+        assert sent.len() == 2
+        assert sent[1].contains("tool_result")
+    }
+}
+
+test "a drawing lands on the thing it is about, wherever its window is" {
+    provide { Pretend([], [answer("", [("draw", r#"{"shapes":[{"kind":"circle","window":"w7","ref":"e3","text":"Click here"}]}"#)]), answer("There.", [])], .None), ByVoice } {
+        let dive = Dive.new("", "")
+        dive.request("show me how to share this")
+        let drawing = logged("draw ")
+        assert drawing.len() == 1
+        // The button's middle is at 40, 40 in a window at 100, 200.
+        let shapes = std.json.decode<Drawing>(drawing[0][5..drawing[0].len()])?
+        assert shapes.shapes[0].x == 140.0
+        assert shapes.shapes[0].y == 240.0
+        assert shapes.shapes[0].width == 60.0
+    }
+}
+
+priv fn asked_with(events: Vec<Event>) -> computer.Consent {
+    provide { Pretend(events, [], .None) } { agreed("Press “Send” in Mail") }
+}
+
+test "sending waits for the word, and silence or anything else is no" {
+    assert asked_with([person("allow")]) == .Yes
+    assert asked_with([person("no")]) == .No
+    assert asked_with([person("send it to Bob instead")]) == .No
+    assert asked_with([ended()]) == .No
+    assert asked_with([]) == .Nothing
+    // The Mac's own voice cannot allow anything.
+    assert asked_with([Event { kind: "said", words: "allow", spoken: "Press Allow to go on", typed: false, status: 0 }]) == .Nothing
+}
