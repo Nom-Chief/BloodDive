@@ -27,6 +27,7 @@ jobs:
       - run: sh build.sh
       - run: python3 e2e/check.py
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: BloodDive
           path: dist

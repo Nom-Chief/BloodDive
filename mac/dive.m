@@ -174,7 +174,12 @@ size_t dive_setting(const uint8_t *name, size_t length) { return keep([dv_settin
 
 void dive_show(const uint8_t *state, size_t state_length, const uint8_t *words, size_t length) {
     NSString *name = text_of(state, state_length), *said = text_of(words, length);
-    if (is_once && [name isEqual:@"listening"] && said.length) fprintf(stderr, "%s\n", said.UTF8String);
+    if (is_once) {
+        // Without the panel to look at, the last thing said is what the shell gets.
+        static NSString *last;
+        if (said.length && ![name isEqual:@"thinking"]) last = said;
+        if ([name isEqual:@"listening"] && last) fprintf(stderr, "%s\n", last.UTF8String);
+    }
     // After an end it stays off until the person begins again.
     dv_panel_show(is_on || is_once ? name : @"off", said);
 }

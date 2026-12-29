@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 APP = "dist/BloodDive.app/Contents/MacOS/BloodDive"
 requests = []
@@ -42,6 +43,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         said = ANSWERS[min(len(requests), len(ANSWERS)) - 1]
         self.send_response(200 if said else 529)
         self.end_headers()
+        if len(requests) == len(ANSWERS):
+            # The drawing is on the screen now, for a person to look at later.
+            time.sleep(1)
+            subprocess.run(["screencapture", "-x", "dist/screen.png"])
         for part in answer(*said) if said else [b"{}"]:
             # In pieces that cut characters and lines apart.
             for n in range(0, len(part), 7):
@@ -71,4 +76,12 @@ results = second["messages"][-1]["content"]
 print(json.dumps(results, indent=1)[:2000])
 assert [r["tool_use_id"] for r in results] == ["t_windows", "t_draw"]
 assert not results[1]["is_error"], results[1]
+
+# Started as a person starts it, it stays and listens, whatever macOS allows it.
+subprocess.run(["open", "dist/BloodDive.app"], check=True)
+time.sleep(6)
+subprocess.run(["screencapture", "-x", "dist/listening.png"])
+stays = subprocess.run(["pgrep", "-x", "BloodDive"]).returncode == 0
+subprocess.run(["pkill", "-x", "BloodDive"])
+assert stays, "it ended by itself"
 print("ok")
